@@ -1,0 +1,178 @@
+package com.rastreo.chofer
+
+import android.Manifest
+import android.content.Intent
+import android.content.SharedPreferences
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.provider.Settings
+import android.view.View
+import android.widget.*
+import androidx.appcompat.app.AlertDialog
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
+
+class MainActivity : AppCompatActivity() {
+
+    private lateinit var prefs: SharedPreferences
+    private lateinit var spinnerChofer: Spinner
+    private lateinit var etNombre: EditText
+    private lateinit var btnIniciar: Button
+    private lateinit var btnDetener: Button
+    private lateinit var tvEstado: TextView
+    private lateinit var tvLatitud: TextView
+    private lateinit var tvLongitud: TextView
+    private lateinit var tvVelocidad: TextView
+    private lateinit var tvPrecision: TextView
+    private lateinit var tvTiempo: TextView
+    private lateinit var dotEstado: View
+
+    companion object {
+        const val PERM_REQUEST = 100
+        const val PERM_BG_REQUEST = 101
+        const val ACTION_START = "START_TRACKING"
+        const val ACTION_STOP = "STOP_TRACKING"
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContentView(R.layout.activity_main)
+
+        prefs = getSharedPreferences("chofer_prefs", MODE_PRIVATE)
+
+        spinnerChofer = findViewById(R.id.spinnerChofer)
+        etNombre = findViewById(R.id.etNombre)
+        btnIniciar = findViewById(R.id.btnIniciar)
+        btnDetener = findViewById(R.id.btnDetener)
+        tvEstado = findViewById(R.id.tvEstado)
+        tvLatitud = findViewById(R.id.tvLatitud)
+        tvLongitud = findViewById(R.id.tvLongitud)
+        tvVelocidad = findViewById(R.id.tvVelocidad)
+        tvPrecision = findViewById(R.id.tvPrecision)
+        tvTiempo = findViewById(R.id.tvTiempo)
+        dotEstado = findViewById(R.id.dotEstado)
+
+        val choferes = arrayOf("Chofer 1", "Chofer 2", "Chofer 3", "Chofer 4")
+        val adapter = ArrayAdapter(this, android.R.layout.simple_spinner_item, choferes)
+        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
+        spinnerChofer.adapter = adapter
+
+        val savedChofer = prefs.getInt("chofer_idx", 0)
+        val savedNombre = prefs.getString("chofer_nombre", "") ?: ""
+        spinnerChofer.setSelection(savedChofer)
+        etNombre.setText(savedNombre)
+
+        btnIniciar.setOnClickListener { solicitarPermisos() }
+        btnDetener.setOnClickListener { detenerServicio() }
+
+        LocationService.ubicacionLiveData.observe(this) { data ->
+            tvLatitud.text = "%.6f".format(data.lat)
+            tvLongitud.text = "%.6f".format(data.lng)
+            tvVelocidad.text = "%.1f km/h".format(data.speed)
+            tvPrecision.text = "${data.accuracy} m"
+        }
+
+        LocationService.estadoLiveData.observe(this) { activo ->
+            if (activo) {
+                tvEstado.text = "Enviando ubicación..."
+                dotEstado.setBackgroundResource(R.drawable.dot_verde)
+                btnIniciar.visibility = View.GONE
+                btnDetener.visibility = View.VISIBLE
+                spinnerChofer.isEnabled = false
+                etNombre.isEnabled = false
+            } else {
+                tvEstado.text = "Inactivo"
+                dotEstado.setBackgroundResource(R.drawable.dot_gris)
+                btnIniciar.visibility = View.VISIBLE
+                btnDetener.visibility = View.GONE
+                spinnerChofer.isEnabled = true
+                etNombre.isEnabled = true
+            }
+        }
+
+        LocationService.tiempoLiveData.observe(this) { tiempo ->
+            tvTiempo.text = tiempo
+        }
+    }
+
+    private fun solicitarPermisos() {
+        val permisos = mutableListOf<String>()
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION)
+            != PackageManager.PERMISSION_GRANTED) {
+            permisos.add(Manifest.permission.ACCESS_FINE_LOCATION)
+        }
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION)
+            != PackageManager.PERMISSION_GRANTED) {
+            permisos.add(Manifest.permission.ACCESS_COARSE_LOCATION)
+        }
+
+        if (permisos.isNotEmpty()) {
+            ActivityCompat.requestPermissions(this, permisos.toTypedArray(), PERM_REQUEST)
+        } else {
+            solicitarPermisoBackground()
+        }
+    }
+
+    private fun solicitarPermisoBackground() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_BACKGROUND_LOCATION)
+                != PackageManager.PERMISSION_GRANTED) {
+                AlertDialog.Builder(this)
+                    .setTitle("Permiso necesario")
+                    .setMessage("Para rastrear con pantalla apagada necesitas permitir el acceso a la ubicación 'Todo el tiempo'.\n\nEn la siguiente pantalla selecciona 'Permitir todo el tiempo'.")
+                    .setPositiveButton("Ir a ajustes") { _, _ ->
+                        ActivityCompat.requestPermissions(this,
+                            arrayOf(Manifest.permission.ACCESS_BACKGROUND_LOCATION),
+                            PERM_BG_REQUEST)
+                    }
+                    .setNegativeButton("Ahora no") { _, _ -> iniciarServicio() }
+                    .show()
+            } else {
+                iniciarServicio()
+            }
+        } else {
+            iniciarServicio()
+        }
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        when (requestCode) {
+            PERM_REQUEST -> {
+                if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+                    solicitarPermisoBackground()
+                } else {
+                    Toast.makeText(this, "Se necesita permiso de ubicación", Toast.LENGTH_LONG).show()
+                }
+            }
+            PERM_BG_REQUEST -> iniciarServicio()
+        }
+    }
+
+    private fun iniciarServicio() {
+        val idx = spinnerChofer.selectedItemPosition
+        val nombre = etNombre.text.toString().trim().ifEmpty { "Chofer ${idx + 1}" }
+
+        prefs.edit()
+            .putInt("chofer_idx", idx)
+            .putString("chofer_nombre", nombre)
+            .apply()
+
+        val intent = Intent(this, LocationService::class.java).apply {
+            action = ACTION_START
+            putExtra("chofer_id", "chofer${idx + 1}")
+            putExtra("chofer_nombre", nombre)
+        }
+        ContextCompat.startForegroundService(this, intent)
+    }
+
+    private fun detenerServicio() {
+        val intent = Intent(this, LocationService::class.java).apply {
+            action = ACTION_STOP
+        }
+        startService(intent)
+    }
+}

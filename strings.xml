@@ -1,0 +1,25 @@
+package com.rastreo.chofer
+
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import androidx.core.content.ContextCompat
+
+class BootReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action == Intent.ACTION_BOOT_COMPLETED) {
+            val prefs = context.getSharedPreferences("chofer_prefs", Context.MODE_PRIVATE)
+            val activo = prefs.getBoolean("servicio_activo", false)
+            if (activo) {
+                val idx = prefs.getInt("chofer_idx", 0)
+                val nombre = prefs.getString("chofer_nombre", "Chofer 1") ?: "Chofer 1"
+                val serviceIntent = Intent(context, LocationService::class.java).apply {
+                    action = MainActivity.ACTION_START
+                    putExtra("chofer_id", "chofer${idx + 1}")
+                    putExtra("chofer_nombre", nombre)
+                }
+                ContextCompat.startForegroundService(context, serviceIntent)
+            }
+        }
+    }
+}
